@@ -1,0 +1,8 @@
+{% extends "admin/base_site.html" %}
+{% block content %}
+<form method="post">{% csrf_token %}
+<p><label for="pergunta">Pergunta de teste</label><br><textarea id="pergunta" name="pergunta" required maxlength="4096" rows="4" cols="60">{{ pergunta }}</textarea></p>
+<button type="submit">Gerar prévia</button></form>
+{% if resposta %}<h2>Resposta</h2><p>{{ resposta|linebreaksbr }}</p>{% endif %}
+<p><a href="{% url 'admin:atendimento_perfil_change' 1 %}">Voltar ao perfil</a></p>
+{% endblock %}

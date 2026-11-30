@@ -1,0 +1,11 @@
+{% extends "admin/change_form.html" %}
+{% block content %}
+<section class="module">
+<h2>Controle do atendimento</h2>
+<form method="post" action="{% url 'admin:alternar' %}">{% csrf_token %}
+<p>Estado global: <strong>{% if controle.ativo %}Ativo{% else %}Pausado{% endif %}</strong>
+{% if has_change_permission %}<button type="submit">{% if controle.ativo %}Pausar{% else %}Reativar{% endif %} atendimento</button>
+<a href="{% url 'admin:previa' %}">Testar configurações salvas</a>{% endif %}</p></form>
+</section>
+{{ block.super }}
+{% endblock %}
