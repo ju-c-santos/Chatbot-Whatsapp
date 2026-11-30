@@ -1,10 +1,10 @@
 # Atendimento pelo WhatsApp
 
-Chatbot em Python com Django Admin em português, PostgreSQL, OpenAI e WhatsApp Cloud API. A instalação pode atender vários números comerciais com o mesmo perfil de empresa. Cada conversa mantém seu próprio histórico por até 24 horas.
+Chatbot em Python com webhook Flask, Django Admin em português, PostgreSQL, OpenAI e WhatsApp Cloud API. O Flask recebe as requisições HTTP e grava os eventos na fila do PostgreSQL. O worker processa a fila em segundo plano e o Django Admin gerencia o atendimento. A instalação pode atender vários números comerciais com o mesmo perfil de empresa. Cada conversa mantém seu próprio histórico por até 24 horas.
 
 ## Instalação local
 
-Use Git, Python 3.12 a 3.14 e Docker com o plugin Compose. O Docker executa o PostgreSQL. O servidor Django, o worker e a limpeza rodam no ambiente virtual Python. Se já usa PostgreSQL, crie um banco com um usuário proprietário, ajuste as variáveis `POSTGRES_*` no `.env` e pule os comandos `docker compose`.
+Use Git, Python 3.12 a 3.14 e Docker com o plugin Compose. O Docker executa o PostgreSQL. O painel, o webhook, o worker e a limpeza rodam no ambiente virtual Python. Se já usa PostgreSQL, crie um banco com um usuário proprietário, ajuste as variáveis `POSTGRES_*` no `.env` e pule os comandos `docker compose`.
 
 ### Linux (Bash)
 
@@ -23,15 +23,20 @@ docker compose up -d --wait db
 .venv/bin/python manage.py runserver --insecure 127.0.0.1:8000
 ```
 
-Deixe o servidor aberto. Em um **segundo terminal**, na pasta `Chatbot-Whatsapp`, inicie o processamento de mensagens.
+Deixe o painel aberto. Nos outros terminais, a partir da pasta `Chatbot-Whatsapp`, inicie o webhook Flask, o worker e a limpeza.
 
 ```bash
+# Terminal 2
+.venv/bin/python -m config.webhook
+```
+
+```bash
+# Terminal 3
 .venv/bin/python manage.py worker
 ```
 
-Em um **terceiro terminal**, na mesma pasta, inicie a limpeza periódica.
-
 ```bash
+# Terminal 4
 .venv/bin/python manage.py limpar_historico --continuo
 ```
 
@@ -51,21 +56,26 @@ docker compose up -d --wait db
 .\.venv\Scripts\python.exe manage.py runserver --insecure 127.0.0.1:8000
 ```
 
-Abra mais dois terminais na pasta do projeto. Execute o worker no segundo e a limpeza no terceiro.
+Abra mais três terminais na pasta do projeto para iniciar o webhook Flask, o worker e a limpeza.
 
 ```powershell
 # Terminal 2
-.\.venv\Scripts\python.exe manage.py worker
+.\.venv\Scripts\python.exe -m config.webhook
 ```
 
 ```powershell
 # Terminal 3
+.\.venv\Scripts\python.exe manage.py worker
+```
+
+```powershell
+# Terminal 4
 .\.venv\Scripts\python.exe manage.py limpar_historico --continuo
 ```
 
 ### Parar e retomar
 
-Use `Ctrl+C` em cada processo. Se usou o Compose, execute `docker compose stop db` para parar o PostgreSQL. Para retomar, rode `docker compose up -d --wait db` e inicie novamente o servidor, o worker e a limpeza. O volume `dados` guarda o cadastro e o superusuário entre execuções. Se o banco demorar a iniciar, consulte `docker compose ps` e `docker compose logs db`.
+Use `Ctrl+C` em cada processo. Se usou o Compose, execute `docker compose stop db` para parar o PostgreSQL. Para retomar, rode `docker compose up -d --wait db` e inicie novamente o painel, o webhook, o worker e a limpeza. O volume `dados` guarda o cadastro e o superusuário entre execuções. Se o banco demorar a iniciar, consulte `docker compose ps` e `docker compose logs db`.
 
 ## Configurar o atendimento
 
@@ -77,7 +87,7 @@ O modelo seleciona trechos do cadastro considerando a pergunta, o histórico dis
 
 ## Simular uma conversa
 
-Mantenha `MODO_SIMULADO=true` no `.env`, cadastre o preço do exemplo e deixe o servidor e o worker em execução. Em um quarto terminal, na pasta do projeto, envie duas vezes o mesmo evento. O simulador assina os webhooks com o segredo local e o worker registra a resposta simulada.
+Mantenha `MODO_SIMULADO=true` no `.env`, cadastre o preço do exemplo e deixe o webhook Flask e o worker em execução. Em outro terminal, envie duas vezes o mesmo evento. O simulador assina os webhooks com o segredo local e usa `http://127.0.0.1:8080/webhook/`. Se mudar a porta local, informe a URL com `--url`. O worker registra a resposta simulada.
 
 ### Linux
 
@@ -109,18 +119,28 @@ No Windows, use o executável do ambiente virtual.
 
 Pause no painel, simule outro evento com um ID novo e reative. O evento fica `ignorado`. Envie uma nova pergunta após a reativação com outro ID. Use `--numero` e `--contato` para testar conversas distintas. Para consumir a fila uma única vez com o consumidor contínuo desligado, execute `manage.py worker --once`.
 
+## Publicar o webhook Flask na nuvem
+
+1. Crie um PostgreSQL acessível aos processos da aplicação. Configure `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_DB`, `POSTGRES_USER` e `POSTGRES_PASSWORD` no gerenciador de segredos do provedor. Se o banco exigir TLS, configure `POSTGRES_SSLMODE` conforme o provedor. Para validar também o hostname, use `verify-full` com uma CA confiável (por exemplo, configure `PGSSLROOTCERT` com o caminho do certificado fornecido). Use o mesmo banco para webhook, worker, limpeza e painel.
+2. Crie um serviço HTTP a partir do `Dockerfile` na raiz do projeto. Se o provedor usar um ambiente Python em vez do contêiner, instale com `python -m pip install -r requirements.txt` e inicie com `python -m config.webhook`. Em ambos os casos, configure `WEBHOOK_HOST=0.0.0.0` e use a variável `PORT` do provedor, ou a porta `8080` se ela estiver livre para o serviço. O processo usa o servidor Waitress. [Flask e Waitress em produção](https://flask.palletsprojects.com/en/stable/deploying/waitress/)
+3. Configure uma `DJANGO_SECRET_KEY` aleatória e segura para os processos. Antes de ativar o webhook, rode `python manage.py migrate` como tarefa única e `python manage.py createsuperuser` em um terminal com acesso ao banco. Confirme que o cadastro e o estado do bot estão configurados no painel.
+4. Habilite HTTPS no serviço HTTP com certificado público válido. Aponte a verificação de disponibilidade para `GET /healthz`, que verifica se o Flask está respondendo. A URL para a Meta é `https://SEU-DOMINIO/webhook/`. Encaminhe o corpo bruto e o cabeçalho `X-Hub-Signature-256` sem alterações. Omita parâmetros de consulta, corpos e cabeçalhos de autorização dos logs do proxy. [Verificação e assinatura de webhooks da Meta](https://developers.facebook.com/docs/graph-api/webhooks/getting-started/)
+5. Inicie um serviço em segundo plano com `python manage.py worker` e outro com `python manage.py limpar_historico --continuo`. Se o provedor oferecer tarefas agendadas, você pode executar `python manage.py limpar_historico` por minuto. Escolha um plano que mantenha o worker em execução mesmo sem tráfego HTTP. Para o worker, use uma conexão direta ao PostgreSQL ou um pool em modo de sessão, pois ele mantém um bloqueio vinculado à conexão.
+
+O painel roda em processo separado. Você pode acessá-lo localmente com conexão autorizada ao banco da nuvem. Para hospedar o painel também, configure outro serviço HTTPS para `config.wsgi:application`, inclua o domínio do painel em `DJANGO_ALLOWED_HOSTS`, execute `python manage.py collectstatic` e sirva a pasta `staticfiles/` no servidor web. Use o servidor de desenvolvimento somente no acesso local.
+
 ## Conectar a um número real
 
 1. No painel de desenvolvedores da Meta, configure um aplicativo empresarial com o produto WhatsApp e vincule uma conta WhatsApp Business (WABA). Adicione o número em **WhatsApp → Configuração da API**, comprove a posse por SMS ou chamada e conclua o registro do número e do PIN conforme o fluxo da conta. Guarde o ID da WABA e o **ID do número de telefone**. O envio usa o ID do número recebido no webhook. [Coleção oficial da Meta](https://www.postman.com/meta/whatsapp-business-platform/collection/wlk6lh4/whatsapp-cloud-api)
 2. Gere um token de usuário do sistema com acesso aos ativos da WABA e permissão `whatsapp_business_messaging` para envio. As operações de gerenciamento, incluindo a assinatura da WABA, podem exigir `whatsapp_business_management`. Configure `META_ACCESS_TOKEN`, `META_APP_SECRET` (segredo do aplicativo) e `META_GRAPH_VERSION` (versão habilitada para o aplicativo). Escolha um segredo independente para `META_VERIFY_TOKEN`.
 3. Configure `AI_API_KEY` e `AI_MODEL` com uma chave OpenAI habilitada para faturamento e um modelo com suporte a Chat Completions e saída JSON. O histórico válido e o cadastro são transmitidos ao provedor para selecionar a resposta.
-4. Publique a aplicação Django em uma URL HTTPS acessível à Meta. Para homologação local, um túnel HTTPS pode encaminhar apenas `/webhook/` ao servidor local. Inclua o domínio público em `DJANGO_ALLOWED_HOSTS`. Em produção, sirva `config.wsgi:application` com um servidor WSGI atrás de HTTPS, use `manage.py collectstatic` e sirva os arquivos de `staticfiles/` pelo servidor web. Gere uma nova `DJANGO_SECRET_KEY` e substitua a senha de exemplo do banco antes da primeira inicialização. Configure o proxy para omitir parâmetros de consulta, cabeçalhos de autorização e corpos dos logs.
+4. Use o endereço HTTPS do serviço Flask. Para homologar localmente, configure um túnel HTTPS para o webhook Flask na porta `8080` e encaminhe a rota `/webhook/`.
 5. Na configuração de webhooks do produto WhatsApp, informe **https://SEU-DOMINIO/webhook/** (com a barra final) e o mesmo `META_VERIFY_TOKEN`. A verificação GET devolve o desafio da Meta. Assine o campo **messages** do objeto **whatsapp_business_account** e confira a assinatura do aplicativo na WABA em `/{WABA_ID}/subscribed_apps`. [Recebimento de mensagens na plataforma da Meta](https://whatsapp.github.io/WhatsApp-Nodejs-SDK/receivingMessages/)
 6. Ajuste `MODO_SIMULADO=false`, reinicie os processos para carregar as variáveis e mantenha worker e limpeza em execução. Confirme **Ativo** no painel. Envie uma pergunta a partir de outro WhatsApp e confira a resposta no aparelho. Com o número de teste da Meta, cadastre antes o destinatário permitido. Para um número próprio, conclua também as liberações solicitadas pela Meta para aquele aplicativo e conta.
 
 ## Processamento e retenção
 
-- O webhook autentica o corpo bruto com HMAC-SHA256. Persiste o evento e a mensagem na mesma transação antes de confirmar o POST. Notificações de status e mídias são reconhecidas sem enfileirar resposta.
+- O webhook Flask autentica o corpo bruto com HMAC-SHA256. Persiste o evento e a mensagem na mesma transação antes de confirmar o POST. Se a fila estiver indisponível, retorna HTTP 503 para permitir a reentrega. Notificações de status e mídias são reconhecidas sem enfileirar resposta.
 - Um consumidor por instalação mantém a ordem da fila. Um bloqueio de sessão PostgreSQL impede dois consumidores simultâneos. A pausa invalida pendências e muda a geração do atendimento. Antes do envio, o worker relê e bloqueia o controle global. Uma pausa durante a chamada à IA descarta o resultado, inclusive se houver reativação antes do retorno. A pausa aguarda um envio que já tenha começado.
 - Eventos recebidos durante a pausa são registrados como ignorados. O horário da Meta também permite descartar primeiras entregas atrasadas anteriores à reativação. Como a Meta informa segundos inteiros, eventos do mesmo segundo em que se reativou podem ser ignorados.
 - Cada consulta de memória filtra pelo número, contato e instante, com limite inferior estrito de 24 horas. O worker usa o horário da mensagem da Meta e, para respostas aceitas pela API, o horário do envio. O contexto expira mesmo enquanto a limpeza aguarda sua próxima execução. A limpeza roda a cada minuto ou uma vez com `manage.py limpar_historico`. Oito dias depois, também elimina os recibos de deduplicação, que contêm hash de identificador e estado. Eventos com conteúdo já vencido são descartados na entrada.
@@ -159,4 +179,3 @@ Remove-Item Env:TEST_POSTGRES
 ```
 
 A suíte simula as integrações externas nos dois bancos. Para verificar credenciais, recebimento público do webhook e entrega no aparelho, siga a seção **Conectar a um número real**.
-

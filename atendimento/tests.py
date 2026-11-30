@@ -4,13 +4,18 @@ import json
 from datetime import timedelta
 from unittest.mock import patch
 from django.conf import settings
-from django.test import TestCase
+from django.db import OperationalError
+from django.test import TransactionTestCase
 from django.utils import timezone
-from .models import Perfil, Mensagem
+from config.webhook import create_app
+from .models import Controle, Evento, Perfil, Mensagem
 from . import fluxo
 
-class AtendimentoTests(TestCase):
+class AtendimentoTests(TransactionTestCase):
     def setUp(self):
+        Controle.objects.get_or_create(pk=1)
+        Perfil.objects.get_or_create(pk=1)
+        self.webhook = create_app().test_client()
         self.agora = timezone.now().replace(microsecond=0)
 
     def evento(self, mid="a", contato="55", numero="11", texto="Preços?", quando=None, status=False):
@@ -22,8 +27,12 @@ class AtendimentoTests(TestCase):
                 "timestamp":str(int((quando or self.agora).timestamp())), "text":{"body":texto}}]
         body = json.dumps({"object":"whatsapp_business_account","entry":[{"changes":[
             {"field":"messages","value":valor}]}]}).encode()
-        sig = hmac.new(settings.APP_SECRET.encode(),body,hashlib.sha256).hexdigest()
-        return self.client.post("/webhook/",body,content_type="application/json",HTTP_X_HUB_SIGNATURE_256="sha256="+sig)
+        return self.post_assinado(body)
+
+    def post_assinado(self, body):
+        sig = hmac.new(settings.APP_SECRET.encode(), body, hashlib.sha256).hexdigest()
+        return self.webhook.post("/webhook/", data=body, content_type="application/json",
+                                 headers={"X-Hub-Signature-256": "sha256=" + sig})
 
     def test_isolamento_e_ordem(self):
         self.evento("a", texto="antes", quando=self.agora-timedelta(hours=2))
@@ -77,7 +86,9 @@ class AtendimentoTests(TestCase):
         self.assertEqual(Mensagem.objects.filter(papel="assistant").count(),1)
 
     def test_duplicata_e_status(self):
-        self.assertEqual(self.evento().status_code,200)
+        self.assertEqual(self.evento().status_code, 200)
+        self.assertEqual(Evento.objects.get().estado, "pendente")
+        self.assertFalse(Mensagem.objects.filter(papel="assistant").exists())
         self.evento(status=True)
         self.evento()
         fluxo.processar()
@@ -86,7 +97,27 @@ class AtendimentoTests(TestCase):
         self.assertEqual(Mensagem.objects.count(),2)
 
     def test_verificacao_e_assinatura(self):
-        r = self.client.get("/webhook/", {"hub.mode":"subscribe","hub.verify_token":settings.VERIFY_TOKEN,"hub.challenge":"123"})
-        self.assertEqual(r.content,b"123")
-        self.assertEqual(self.client.post("/webhook/",b"{}",content_type="application/json").status_code,403)
+        params = {"hub.mode": "subscribe", "hub.verify_token": settings.VERIFY_TOKEN, "hub.challenge": "123"}
+        r = self.webhook.get("/webhook/", query_string=params)
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(r.data, b"123")
+        self.assertEqual(r.mimetype, "text/plain")
+        params["hub.verify_token"] = "incorreto"
+        self.assertEqual(self.webhook.get("/webhook/", query_string=params).status_code, 403)
+        self.assertEqual(self.webhook.post("/webhook/", data=b"{}").status_code, 403)
+        self.assertEqual(self.post_assinado(b'{"object":').status_code, 400)
+        self.assertFalse(Evento.objects.exists())
 
+    def test_falha_temporaria_na_fila_permite_reentrega(self):
+        with patch("atendimento.webhook.receber", side_effect=OperationalError("detalhe privado")), self.assertLogs() as log:
+            resposta = self.evento()
+        self.assertEqual(resposta.status_code, 503)
+        self.assertNotIn("detalhe privado", " ".join(log.output))
+        self.assertFalse(Evento.objects.exists())
+        self.assertEqual(self.evento().status_code, 200)
+        self.assertEqual(Evento.objects.get().estado, "pendente")
+
+    def test_servicos_separados(self):
+        self.assertEqual(self.webhook.get("/healthz").status_code, 200)
+        self.assertEqual(self.webhook.get("/admin/").status_code, 404)
+        self.assertEqual(self.client.get("/webhook/").status_code, 404)

@@ -16,6 +16,8 @@ class Command(BaseCommand):
         parser.add_argument("--id")
         parser.add_argument("--numero",default="10001")
         parser.add_argument("--contato",default="5511999990000")
+        parser.add_argument("--url", default="http://127.0.0.1:8080/webhook/",
+                            help="URL do webhook Flask em modo simulado.")
 
     def handle(self,*args,**opts):
         if not settings.SIMULADO:
@@ -26,8 +28,7 @@ class Command(BaseCommand):
         corpo = json.dumps({"object":"whatsapp_business_account","entry":[{"changes":[
                 {"field":"messages","value":valor}]}]}).encode()
         assinatura = hmac.new(settings.APP_SECRET.encode(),corpo,hashlib.sha256).hexdigest()
-        req = Request("http://127.0.0.1:8000/webhook/",data=corpo,headers={
+        req = Request(opts["url"],data=corpo,headers={
             "Content-Type":"application/json","X-Hub-Signature-256":"sha256="+assinatura})
         with urlopen(req,timeout=10) as resposta:
             self.stdout.write(f"Webhook local: HTTP {resposta.status}. Identificador: {mid}")
-

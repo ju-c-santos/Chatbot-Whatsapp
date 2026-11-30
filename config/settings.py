@@ -24,6 +24,8 @@ TEMPLATES = [{"BACKEND": "django.template.backends.django.DjangoTemplates", "APP
 DATABASES = {"default": {"ENGINE": "django.db.backends.postgresql", "NAME": os.getenv("POSTGRES_DB","atendimento"),
     "USER": os.getenv("POSTGRES_USER","atendimento"), "PASSWORD": os.getenv("POSTGRES_PASSWORD",""),
     "HOST": os.getenv("POSTGRES_HOST","localhost"), "PORT": os.getenv("POSTGRES_PORT","5432")}}
+if sslmode := os.getenv("POSTGRES_SSLMODE"):
+    DATABASES["default"]["OPTIONS"] = {"sslmode": sslmode}
 LANGUAGE_CODE = "pt-br"
 TIME_ZONE = "America/Sao_Paulo"
 USE_TZ = True
@@ -38,4 +40,3 @@ LOGGING = {"version": 1, "disable_existing_loggers": False,
     "handlers": {"nulo": {"class": "logging.NullHandler"}},
     "loggers": {name: {"handlers":["nulo"], "propagate":False} for name in
                 ("django.server", "django.request", "django.db.backends", "django.security")}}
-
